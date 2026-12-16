@@ -431,18 +431,21 @@ function mdToPlain(md) {
     return line;
   }).join('\n');
   text = text
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '［图片：$1］')
-    .replace(/\[([^\]]*)\]\(([^)]*)\)/g, '$1（$2）')
-    .replace(/^\s{0,3}(#{1,6})\s+(.*)$/gm, (m, h, t) => '  '.repeat(h.length - 1) + t)
-    .replace(/^\s{0,3}>\s?/gm, '')
-    .replace(/^\s{0,3}([-*_])\s*\1\s*\1[\s\S]*?$/gm, '------------------------------')
+    .replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (m, alt) => '［图片：' + alt + '］')
+    .replace(/\[([^\]]*)\]\(([^)]*)\)/g, (m, label, href) => {
+      blocks.push(href);
+      return label + '（\u0000LINK' + (blocks.length - 1) + '\u0000）';
+    })
+    .replace(/^[ \t]{0,3}(#{1,6})[ \t]+(.*)$/gm, (m, h, t) => '  '.repeat(h.length - 1) + t)
+    .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
+    .replace(/^[ \t]{0,3}([-*_])[ \t]*\1[ \t]*\1[ \t]*$/gm, '------------------------------')
     .replace(/(\*\*|__)(.*?)\1/g, '$2')
     .replace(/(\*|_)(.*?)\1/g, '$2')
     .replace(/~~(.*?)~~/g, '$1')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/<[^>]+>/g, '');
-  // 还原代码块与公式
-  text = text.replace(/\u0000(?:CODE|MATH)(\d+)\u0000/g, (m, i) => blocks[+i]);
+  // 还原代码块、公式与链接地址
+  text = text.replace(/\u0000(?:CODE|MATH|LINK)(\d+)\u0000/g, (m, i) => blocks[+i]);
   return text.replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
