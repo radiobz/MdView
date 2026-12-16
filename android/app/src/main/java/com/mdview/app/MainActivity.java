@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
                                 os.write(bytes);
                                 os.flush();
                             }
-                            Toast.makeText(this, "已保存到「下载/MdView/" + safeName + "」", Toast.LENGTH_LONG).show();
+                            Toast.makeText(MainActivity.this, "已保存到「下载/MdView/" + safeName + "」", Toast.LENGTH_LONG).show();
                         } else {
                             File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
                             if (dir == null) dir = getFilesDir();
@@ -130,10 +130,10 @@ public class MainActivity extends Activity {
                                 fos.write(bytes);
                                 fos.flush();
                             }
-                            Toast.makeText(this, "已保存：" + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                            Toast.makeText(MainActivity.this, "已保存：" + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
                         }
                     } catch (Exception e) {
-                        Toast.makeText(this, "保存失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                        Toast.makeText(MainActivity.this, "保存失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
                     }
                 });
             }
