@@ -157,6 +157,7 @@
         <div class="dd-item" data-type="pdf"><div class="dd-icon">PDF</div><div class="dd-meta"><div class="dd-name">导出为 PDF</div><div class="dd-sub">系统打印对话框，可另存为</div></div></div>
         <div class="dd-item" data-type="html"><div class="dd-icon">HTML</div><div class="dd-meta"><div class="dd-name">导出为 HTML</div><div class="dd-sub">单文件，离线可打开</div></div></div>
         <div class="dd-item" data-type="md"><div class="dd-icon">MD</div><div class="dd-meta"><div class="dd-name">下载 Markdown</div><div class="dd-sub">原始 .md 源码</div></div></div>
+        <div class="dd-item" data-type="txt"><div class="dd-icon">TXT</div><div class="dd-meta"><div class="dd-name">导出为 TXT</div><div class="dd-sub">纯文本，记事本可直接打开</div></div></div>
       </div>
     </div>
   </div>
@@ -409,6 +410,42 @@ document.getElementById('clear-btn').addEventListener('click', () => {
   editor.value = ''; fileLabel.textContent = '未选择文件'; setMode('markdown'); render();
 });
 
+// ===== Markdown 转纯文本（用于 TXT 导出）=====
+function mdToPlain(md) {
+  const blocks = [];
+  // 先把围栏代码块整体摘出，避免内部内容被误删标记
+  let text = md.replace(/```[^\n]*\n([\s\S]*?)```/g, (m, code) => {
+    blocks.push(code.replace(/\s+$/, ''));
+    return '\u0000CODE' + (blocks.length - 1) + '\u0000';
+  });
+  // 再把数学公式整体摘出，防止下划线、星号被当成强调标记
+  text = text
+    .replace(/\$\$[\s\S]*?\$\$/g, (m) => { blocks.push(m); return '\u0000MATH' + (blocks.length - 1) + '\u0000'; })
+    .replace(/\$[^$\n]+?\$/g, (m) => { blocks.push(m); return '\u0000MATH' + (blocks.length - 1) + '\u0000'; });
+  // 表格：去掉首尾竖线，列之间统一用两个空格分隔
+  text = text.split('\n').map(line => {
+    if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) return '';
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim()).join('    ');
+    }
+    return line;
+  }).join('\n');
+  text = text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '［图片：$1］')
+    .replace(/\[([^\]]*)\]\(([^)]*)\)/g, '$1（$2）')
+    .replace(/^\s{0,3}(#{1,6})\s+(.*)$/gm, (m, h, t) => '  '.repeat(h.length - 1) + t)
+    .replace(/^\s{0,3}>\s?/gm, '')
+    .replace(/^\s{0,3}([-*_])\s*\1\s*\1[\s\S]*?$/gm, '------------------------------')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/~~(.*?)~~/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/<[^>]+>/g, '');
+  // 还原代码块与公式
+  text = text.replace(/\u0000(?:CODE|MATH)(\d+)\u0000/g, (m, i) => blocks[+i]);
+  return text.replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
 // ===== 导出文件下拉 =====
 const exportBtn = document.getElementById('export-btn');
 const exportDropdown = document.getElementById('export-dropdown');
@@ -431,6 +468,14 @@ document.querySelectorAll('#export-list .dd-item').forEach(item => {
     } else if (type === 'md') {
       const name = (fileLabel.textContent.replace(/\.\w+$/, '') || 'document') + '.md';
       const blob = new Blob([editor.value], {type: 'text/markdown;charset=utf-8'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } else if (type === 'txt') {
+      const name = (fileLabel.textContent.replace(/\.\w+$/, '') || 'document') + '.txt';
+      const blob = new Blob(['\ufeff' + mdToPlain(editor.value)], {type: 'text/plain;charset=utf-8'});
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = name;
