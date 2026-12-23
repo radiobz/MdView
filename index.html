@@ -207,6 +207,73 @@ function getExt(name) {
   return parts.length > 1 ? parts.pop() : '';
 }
 
+// 抽离公式：把 \[..\] \(..\) $$..$$ $..$ 与 equation/align 环境替换成占位符，
+// 避免 marked 把公式里的 _ ^ * 当成强调语法拆成 <em>/<strong>，破坏公式结构。
+function extractMath(md) {
+  const math = [];
+  // 1) 先保护代码块与行内代码，代码里的符文不能被当公式
+  let t = md.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, (m) => {
+    const i = math.length; math.push({code: m}); return '\u0001C' + i + '\u0001';
+  });
+  t = t.replace(/`[^`\n]*`/g, (m) => {
+    const i = math.length; math.push({code: m}); return '\u0001C' + i + '\u0001';
+  });
+  // 2) 块级公式：\[..\]、$$..$$、equation、align
+  t = t.replace(/\\\[([\s\S]*?)\\\]/g, (m, body) => {
+    const i = math.length; math.push({tex: body, display: true}); return '\u0001M' + i + '\u0001';
+  });
+  t = t.replace(/\$\$([\s\S]*?)\$\$/g, (m, body) => {
+    const i = math.length; math.push({tex: body, display: true}); return '\u0001M' + i + '\u0001';
+  });
+  t = t.replace(/\\begin\{(equation\*?|displaymath)\}([\s\S]*?)\\end\{\1\}/g, (m, env, body) => {
+    const i = math.length; math.push({tex: body, display: true}); return '\u0001M' + i + '\u0001';
+  });
+  t = t.replace(/\\begin\{(align\*?)\}([\s\S]*?)\\end\{\1\}/g, (m, env, body) => {
+    const i = math.length; math.push({tex: '\\begin{aligned}' + body + '\\end{aligned}', display: true}); return '\u0001M' + i + '\u0001';
+  });
+  // 3) 行内公式：\(..\) 与 $..$（不跨行，避免误配）
+  t = t.replace(/\\\(([\s\S]*?)\\\)/g, (m, body) => {
+    const i = math.length; math.push({tex: body, display: false}); return '\u0001M' + i + '\u0001';
+  });
+  t = t.replace(/\$([^$\n]+?)\$/g, (m, body) => {
+    const i = math.length; math.push({tex: body, display: false}); return '\u0001M' + i + '\u0001';
+  });
+  // 4) 代码块占位符还原成原文，交给 marked 正常处理
+  t = t.replace(/\u0001C(\d+)\u0001/g, (m, i) => math[+i].code);
+  return {text: t, math};
+}
+
+// 把 marked 输出里的公式占位符换成 KaTeX 渲染结果
+function paintMath(math) {
+  if (!math.length) return;
+  const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+  const targets = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.nodeValue.indexOf('\u0001M') !== -1) targets.push(node);
+  }
+  targets.forEach((tn) => {
+    const frag = document.createDocumentFragment();
+    tn.nodeValue.split(/(\u0001M\d+\u0001)/).forEach((part) => {
+      const m = part.match(/^\u0001M(\d+)\u0001$/);
+      if (m) {
+        const item = math[+m[1]];
+        const span = document.createElement('span');
+        try {
+          katex.render(item.tex, span, {displayMode: item.display, throwOnError: false});
+        } catch (err) {
+          span.textContent = (item.display ? '$$' : '$') + item.tex + (item.display ? '$$' : '$');
+        }
+        if (item.display) span.className = 'math-display';
+        frag.appendChild(span);
+      } else if (part) {
+        frag.appendChild(document.createTextNode(part));
+      }
+    });
+    tn.parentNode.replaceChild(frag, tn);
+  });
+}
+
 function render() {
   const text = editor.value;
   if (currentMode === 'code') {
@@ -217,14 +284,9 @@ function render() {
     preview.innerHTML = '<p class="empty-hint">在左侧编辑或打开文件后，这里将实时渲染（支持 Markdown + LaTeX 公式）</p>';
     return;
   }
-  preview.innerHTML = marked.parse(text);
-  renderMathInElement(preview, {
-    delimiters: [
-      {left: '$$', right: '$$', display: true},
-      {left: '$', right: '$', display: false}
-    ],
-    throwOnError: false
-  });
+  const {text: masked, math} = extractMath(text);
+  preview.innerHTML = marked.parse(masked);
+  paintMath(math);
 }
 
 function renderCode(text) {
@@ -421,6 +483,8 @@ function mdToPlain(md) {
   // 再把数学公式整体摘出，防止下划线、星号被当成强调标记
   text = text
     .replace(/\$\$[\s\S]*?\$\$/g, (m) => { blocks.push(m); return '\u0000MATH' + (blocks.length - 1) + '\u0000'; })
+    .replace(/\\\[[\s\S]*?\\\]/g, (m) => { blocks.push(m); return '\u0000MATH' + (blocks.length - 1) + '\u0000'; })
+    .replace(/\\\([\s\S]*?\\\)/g, (m) => { blocks.push(m); return '\u0000MATH' + (blocks.length - 1) + '\u0000'; })
     .replace(/\$[^$\n]+?\$/g, (m) => { blocks.push(m); return '\u0000MATH' + (blocks.length - 1) + '\u0000'; });
   // 表格：去掉首尾竖线，列之间统一用两个空格分隔
   text = text.split('\n').map(line => {
