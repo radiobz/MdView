@@ -201,6 +201,21 @@ const CODE_LANG_MAP = {
 const MD_EXT = ['md', 'markdown'];
 let currentMode = 'markdown'; // markdown | code
 let currentLang = '';
+// 打开文件时的原始文本（保留 CRLF / BOM 等字节形态）。
+// textarea 会把 CRLF 规范化成 LF，所以原样导出要回退到这份原文。
+let rawOriginal = null;
+// 原文件使用的换行风格，编辑后导出时按它还原，避免 Windows 文件被改成 LF
+let originalEOL = '\n';
+
+// 取「原封不动」的导出内容
+function originalPayload() {
+  // 未改动过：直接输出原始文本，字节级一致（含 CRLF / BOM）
+  if (rawOriginal !== null && editor.value === rawOriginal.replace(/\r\n?/g, '\n')) {
+    return rawOriginal;
+  }
+  // 改动过：按原文件的换行风格还原（textarea 会把 CRLF 变成 LF）
+  return originalEOL === '\r\n' ? editor.value.replace(/\r?\n/g, '\r\n') : editor.value;
+}
 
 function getExt(name) {
   const parts = name.toLowerCase().split('.');
@@ -316,7 +331,8 @@ function setMode(mode, lang) {
   document.querySelector('.pane-title').textContent = mode === 'code' ? '代码预览（只读）' : 'Markdown 源码';
 }
 
-editor.addEventListener('input', render);
+// 用户一改动内容，原始文本就不再代表当前内容了
+editor.addEventListener('input', () => { rawOriginal = null; render(); });
 
 // ===== 最近文档（localStorage，最多 10 个）=====
 const RECENT_KEY = 'mdview_recent';
@@ -360,6 +376,7 @@ function renderRecent() {
     row.querySelector('.dd-name').textContent = it.name;
     row.querySelector('.dd-sub').textContent = fmtTime(it.time) + ' · ' + fmtSize(new Blob([it.content]).size);
     row.addEventListener('click', () => {
+      rawOriginal = null;
       editor.value = it.content;
       fileLabel.textContent = it.name;
       const ext = getExt(it.name);
@@ -412,6 +429,7 @@ document.getElementById('file-input').addEventListener('change', async function(
       }
       const content = '# ' + file.name + '\n\n> Visio 文件文本提取（图形内容不显示）\n\n' +
         texts.map(t => '- ' + t).join('\n');
+      rawOriginal = null;
       editor.value = content;
       setMode('markdown');
       render();
@@ -427,6 +445,7 @@ document.getElementById('file-input').addEventListener('change', async function(
   if (ext === 'pdf') {
     try {
       const content = await extractPDF(file);
+      rawOriginal = null;
       editor.value = content;
       setMode('markdown');
       render();
@@ -442,6 +461,7 @@ document.getElementById('file-input').addEventListener('change', async function(
   if (['png', 'jpg', 'jpeg', 'bmp', 'gif'].includes(ext)) {
     try {
       const content = await extractImage(file);
+      rawOriginal = null;
       editor.value = content;
       setMode('markdown');
       render();
@@ -455,6 +475,8 @@ document.getElementById('file-input').addEventListener('change', async function(
 
   const reader = new FileReader();
   reader.onload = ev => {
+    rawOriginal = ev.target.result;   // 保留原始 CRLF / BOM
+    originalEOL = rawOriginal.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
     editor.value = ev.target.result;
     if (MD_EXT.includes(ext)) {
       setMode('markdown');
@@ -469,6 +491,7 @@ document.getElementById('file-input').addEventListener('change', async function(
 });
 
 document.getElementById('clear-btn').addEventListener('click', () => {
+  rawOriginal = null; originalEOL = '\n';
   editor.value = ''; fileLabel.textContent = '未选择文件'; setMode('markdown'); render();
 });
 
@@ -580,11 +603,11 @@ document.querySelectorAll('#export-list .dd-item').forEach(item => {
           window.print();
         }
       } else if (type === 'md') {
-        saveText(baseName() + '.md', 'text/markdown', editor.value);
+        saveText(baseName() + '.md', 'text/markdown', originalPayload());
         toast('已导出 .md 文件');
       } else if (type === 'txt') {
         // TXT 按编辑框原文原样保存：下划线、星号、井号一律不动
-        saveText(baseName() + '.txt', 'text/plain', editor.value);
+        saveText(baseName() + '.txt', 'text/plain', originalPayload());
         toast('已导出 .txt（原文照搬）');
       } else if (type === 'html') {
         toast('正在生成 HTML…', 1500);
