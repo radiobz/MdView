@@ -222,6 +222,54 @@ function getExt(name) {
   return parts.length > 1 ? parts.pop() : '';
 }
 
+// 判断编辑框内容是不是代码而不是 Markdown。
+// 只在有明确 Markdown 结构时放弃判断，避免把技术文档误切成代码。
+function looksLikeCode(text) {
+  const lines = text.split('\n');
+  const nonEmpty = lines.filter(l => l.trim());
+  if (nonEmpty.length < 4) return null;
+  // 命中任一 Markdown 结构，就当文档处理
+  if (/^\s{0,3}#{1,6}\s+\S/m.test(text)) return null;      // 标题
+  if (/^\s*```/m.test(text)) return null;                  // 围栏代码
+  if (/^\s*\|.*\|/m.test(text) && /^\s*\|[\s:|-]+\|/m.test(text)) return null; // 表格
+  if (/\[[^\]\n]*\]\([^)\n]+\)/.test(text)) return null;    // 链接
+  if (/^\s*>/m.test(text)) return null;                     // 引用
+
+  let hits = 0;
+  const semiRatio = nonEmpty.filter(l => /;\s*(%.*)?$/.test(l)).length / nonEmpty.length;
+  if (semiRatio > 0.25) hits += 2;
+  if (/^\s*(function|end|def|class|public|private|void|int)\b/m.test(text)) hits += 2;
+  if (/^\s*(%|#|\/\/)\s?/m.test(text)) hits += 1;                       // 注释行
+  if (/^\s*(for|while|if|elseif|switch|try)\b[\s(]/m.test(text)) hits += 1;
+  if (/\.[\*\/\^']/.test(text)) hits += 1;                              // MATLAB 点运算
+  if (/^\s*[A-Za-z_]\w*\s*\([^)]*\)\s*$/m.test(text)) hits += 1;         // 函数调用行
+  if (hits < 4) return null;
+
+  // 语言推断（只做常见几种，其余交给 plaintext）
+  if (/^\s*function\b/m.test(text) && /^\s*end\b/m.test(text)) return 'matlab';
+  if (/^\s*end\b/m.test(text) && /^\s*%.*$/m.test(text) && !/^\s*#\s/m.test(text)) return 'matlab';
+  if (/^\s*(def|class)\s+\w+/m.test(text) || /^\s*(import|from)\s+\w+/m.test(text)) return 'python';
+  if (/^\s*#include\b/m.test(text)) return 'c';
+  if (/^\s*(public|private)\s+(static\s+)?[\w<>\[\]]+\s+\w+\s*\(/m.test(text)) return 'java';
+  if (/^\s*(const|let|var|function)\s+\w+/m.test(text) && /;\s*$/m.test(text)) return 'javascript';
+  if (/^\s*(SELECT|INSERT|UPDATE|CREATE)\b/im.test(text)) return 'sql';
+  return 'plaintext';
+}
+
+// 内容明显是代码时自动切到代码预览，避免 Markdown 把 * _ # 当语法吃掉
+let lastAutoSwitchSrc = null;
+function maybeAutoCode() {
+  if (currentMode !== 'markdown') return false;
+  if (lastAutoSwitchSrc === editor.value) return false;
+  const lang = looksLikeCode(editor.value);
+  if (!lang) return false;
+  lastAutoSwitchSrc = editor.value;
+  setMode('code', lang);
+  render();
+  toast('检测到代码内容，已切换为代码预览（可点左上角切回 Markdown）', 3200);
+  return true;
+}
+
 // 抽离公式：把 \[..\] \(..\) $$..$$ $..$ 与 equation/align 环境替换成占位符，
 // 避免 marked 把公式里的 _ ^ * 当成强调语法拆成 <em>/<strong>，破坏公式结构。
 function extractMath(md) {
@@ -332,7 +380,11 @@ function setMode(mode, lang) {
 }
 
 // 用户一改动内容，原始文本就不再代表当前内容了
-editor.addEventListener('input', () => { rawOriginal = null; render(); });
+editor.addEventListener('input', () => {
+  rawOriginal = null;
+  if (maybeAutoCode()) return;   // 已切到代码模式，setMode 内部会渲染
+  render();
+});
 
 // ===== 最近文档（localStorage，最多 10 个）=====
 const RECENT_KEY = 'mdview_recent';
