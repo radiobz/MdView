@@ -74,7 +74,15 @@
   #editor-pane { width: 50%; border-right: 1px solid var(--border); }
   #preview-pane { flex: 1; }
   .pane-title { padding: 8px 16px; font-size: 12px; color: var(--muted); background: var(--panel);
-    border-bottom: 1px solid var(--border); letter-spacing: .5px; }
+    border-bottom: 1px solid var(--border); letter-spacing: .5px; display: flex;
+    align-items: center; justify-content: space-between; gap: 10px; }
+  /* 编辑模式开关：Markdown / 代码 */
+  .mode-toggle { display: inline-flex; background: #e9edf3; border-radius: 6px; padding: 2px; gap: 2px;
+    letter-spacing: 0; }
+  .mode-toggle button { border: none; background: none; font-size: 11px; line-height: 1.6;
+    padding: 3px 10px; border-radius: 4px; color: var(--muted); cursor: pointer; font-family: inherit; }
+  .mode-toggle button.active { background: #fff; color: var(--accent); font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,.08); }
   textarea {
     flex: 1; border: none; outline: none; resize: none; padding: 16px;
     font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7;
@@ -101,9 +109,7 @@
   #preview img { max-width: 100%; }
   #preview hr { border: none; border-top: 1px solid var(--border); margin: 1.2em 0; }
   .empty-hint { color: var(--muted); text-align: center; margin-top: 20vh; font-size: 14px; }
-  /* 代码视图模式 */
-  body.code-mode #editor-pane { display: none !important; }
-  body.code-mode #preview-pane { display: flex !important; width: 100% !important; }
+  /* 代码模式：编辑区照常可编辑，预览换成高亮源码，不做任何 Markdown 解析 */
   body.code-mode #preview { padding: 24px 32px; }
   #preview code.hljs { background: #f6f8fa; padding: 16px; border-radius: 8px; font-size: 13.5px; line-height: 1.6; }
   .code-badge { display: inline-block; background: #eff6ff; color: var(--accent); font-size: 11px; padding: 2px 8px; border-radius: 4px; margin-bottom: 12px; font-family: monospace; }
@@ -168,8 +174,14 @@
     <button id="tab-view" class="active">预览</button>
   </div>
   <div class="pane" id="editor-pane">
-    <div class="pane-title">Markdown 源码</div>
-    <textarea id="editor" placeholder="在此粘贴 Markdown 文本，或点击左上角「打开 .md」选择文件…"></textarea>
+    <div class="pane-title">
+      <span id="pane-title-text">Markdown 源码</span>
+      <div class="mode-toggle" id="mode-toggle">
+        <button type="button" data-mode="markdown" class="active">Markdown</button>
+        <button type="button" data-mode="code">代码</button>
+      </div>
+    </div>
+    <textarea id="editor" placeholder="在此粘贴 Markdown 文本或代码，也可点「打开文件」选择文件…"></textarea>
   </div>
   <div class="pane" id="preview-pane">
     <div class="pane-title">预览</div>
@@ -258,8 +270,10 @@ function looksLikeCode(text) {
 
 // 内容明显是代码时自动切到代码预览，避免 Markdown 把 * _ # 当语法吃掉
 let lastAutoSwitchSrc = null;
+let userForcedMode = false;   // 用户手动点过模式开关后，自动识别不再插手
 function maybeAutoCode() {
   if (currentMode !== 'markdown') return false;
+  if (userForcedMode) return false;
   if (lastAutoSwitchSrc === editor.value) return false;
   const lang = looksLikeCode(editor.value);
   if (!lang) return false;
@@ -339,12 +353,14 @@ function paintMath(math) {
 
 function render() {
   const text = editor.value;
-  if (currentMode === 'code') {
-    renderCode(text);
+  if (!text.trim()) {
+    preview.innerHTML = '<p class="empty-hint">' + (currentMode === 'code'
+      ? '代码模式下这里原样显示内容，不做任何转义'
+      : '在左侧编辑或打开文件后，这里将实时渲染（支持 Markdown + LaTeX 公式）') + '</p>';
     return;
   }
-  if (!text.trim()) {
-    preview.innerHTML = '<p class="empty-hint">在左侧编辑或打开文件后，这里将实时渲染（支持 Markdown + LaTeX 公式）</p>';
+  if (currentMode === 'code') {
+    renderCode(text);
     return;
   }
   const {text: masked, math} = extractMath(text);
@@ -376,8 +392,34 @@ function setMode(mode, lang) {
   currentMode = mode;
   currentLang = lang || '';
   document.body.classList.toggle('code-mode', mode === 'code');
-  document.querySelector('.pane-title').textContent = mode === 'code' ? '代码预览（只读）' : 'Markdown 源码';
+  const titleEl = document.getElementById('pane-title-text');
+  if (titleEl) {
+    titleEl.textContent = mode === 'code'
+      ? '源代码' + (currentLang && currentLang !== 'plaintext' ? '（' + currentLang.toUpperCase() + '）' : '')
+      : 'Markdown 源码';
+  }
+  document.querySelectorAll('#mode-toggle button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  try { localStorage.setItem('mdview_mode', mode); } catch (e) {}
 }
+
+// 用户手动切换编辑模式：之后的自动识别不再覆盖他的选择
+document.getElementById('mode-toggle').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-mode]');
+  if (!btn) return;
+  userForcedMode = true;
+  const mode = btn.dataset.mode;
+  if (mode === 'code') {
+    // 切到代码模式时按内容猜语言，猜不出就用纯文本
+    const lang = looksLikeCode(editor.value) || 'plaintext';
+    setMode('code', lang === 'plaintext' ? (currentLang || 'plaintext') : lang);
+  } else {
+    setMode('markdown');
+  }
+  render();
+  toast(mode === 'code' ? '已切到代码模式：内容原样显示，不做任何转义' : '已切到 Markdown 模式：会解析标题与公式', 2200);
+});
 
 // 用户一改动内容，原始文本就不再代表当前内容了
 editor.addEventListener('input', () => {
@@ -529,6 +571,7 @@ document.getElementById('file-input').addEventListener('change', async function(
   reader.onload = ev => {
     rawOriginal = ev.target.result;   // 保留原始 CRLF / BOM
     originalEOL = rawOriginal.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
+    userForcedMode = false;   // 换文件后重新按扩展名判定
     editor.value = ev.target.result;
     if (MD_EXT.includes(ext)) {
       setMode('markdown');
@@ -741,6 +784,12 @@ tabView.addEventListener('click', () => {
   main.className = 'mobile-preview';
   tabView.classList.add('active'); tabEdit.classList.remove('active');
 });
+
+// 记住上次手动选择的编辑模式（打开文件时按扩展名重新判定）
+const MODE_KEY = 'mdview_mode';
+try {
+  if (localStorage.getItem(MODE_KEY) === 'code') setMode('code', 'plaintext');
+} catch (e) {}
 
 render();
 </script>
