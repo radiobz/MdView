@@ -111,6 +111,9 @@
   .empty-hint { color: var(--muted); text-align: center; margin-top: 20vh; font-size: 14px; }
   /* 代码模式：编辑区照常可编辑，预览换成高亮源码，不做任何 Markdown 解析 */
   body.code-mode #preview { padding: 24px 32px; }
+  /* HTML 源码预览：放在沙箱 iframe 里，样式不污染应用本身，脚本不执行 */
+  .html-frame { width: 100%; min-height: 300px; border: 1px solid var(--border); border-radius: 8px;
+    background: #fff; display: block; box-sizing: border-box; }
   #preview code.hljs { background: #f6f8fa; padding: 16px; border-radius: 8px; font-size: 13.5px; line-height: 1.6; }
   .code-badge { display: inline-block; background: #eff6ff; color: var(--accent); font-size: 11px; padding: 2px 8px; border-radius: 4px; margin-bottom: 12px; font-family: monospace; }
   /* 移动端 */
@@ -275,6 +278,7 @@ function maybeAutoCode() {
   if (currentMode !== 'markdown') return false;
   if (userForcedMode) return false;
   if (lastAutoSwitchSrc === editor.value) return false;
+  if (looksLikeHtml(editor.value)) return false;   // HTML 源码走网页预览，不切代码
   const lang = looksLikeCode(editor.value);
   if (!lang) return false;
   lastAutoSwitchSrc = editor.value;
@@ -363,9 +367,59 @@ function render() {
     renderCode(text);
     return;
   }
+  // 内容是 HTML 源码时按网页渲染，交给 Markdown 会把缩进当成代码块、把标签当正文
+  if (looksLikeHtml(text)) {
+    renderHtmlPreview(text);
+    return;
+  }
+  const titleEl = document.getElementById('pane-title-text');
+  if (titleEl) titleEl.textContent = 'Markdown 源码';
   const {text: masked, math} = extractMath(text);
   preview.innerHTML = marked.parse(masked);
   paintMath(math);
+}
+
+// 判断内容是否为 HTML 源码（完整文档或成段片段）
+function looksLikeHtml(t) {
+  const s = t.trim();
+  if (!s) return false;
+  if (/^<!doctype\s+html/i.test(s) || /<html[\s>]/i.test(s)) return true;
+  const lines = s.split('\n').filter(l => l.trim());
+  if (lines.length < 3) return false;
+  // 存在 Markdown 结构就不判为 HTML
+  if (/^[ \t]{0,3}#{1,6}[ \t]+\S/m.test(s) || /^[ \t]*```/m.test(s)
+      || /^[ \t]{0,3}\|.*\|/m.test(s) || /^[ \t]*>[ \t]/m.test(s)
+      || /\[[^\]]*\]\([^)]*\)/.test(s)) return false;
+  if (!/<(div|p|section|article|table|ul|ol|h[1-6]|style|span|body|header|footer)[\s>]/i.test(s)) return false;
+  const tagLines = lines.filter(l => /^\s*<\/?[a-zA-Z][^>]*>\s*$/.test(l)
+    || /^\s*<[a-zA-Z][^>]*>.*<\/[a-zA-Z][^>]*>\s*$/.test(l)).length;
+  return tagLines / lines.length > 0.4;
+}
+
+// 把 HTML 源码放进沙箱 iframe 渲染：样式不外泄、脚本不执行
+function renderHtmlPreview(text) {
+  const titleEl = document.getElementById('pane-title-text');
+  if (titleEl) titleEl.textContent = 'HTML 源码';
+  const snippet = /<html[\s>]/i.test(text) ? text
+    : '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + text + '</body></html>';
+  preview.innerHTML = '<span class="code-badge">HTML 网页预览</span>'
+    + '<iframe class="html-frame" id="html-frame" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>';
+  const frame = document.getElementById('html-frame');
+  // 用属性写入，避免源码里的引号破坏 DOM
+  frame.setAttribute('srcdoc', snippet);
+  frame.addEventListener('load', fitHtmlFrame);
+  // 窗口尺寸变化后内容会重排，高度需要重新量
+  window.addEventListener('resize', fitHtmlFrame);
+}
+
+function fitHtmlFrame() {
+  const frame = document.getElementById('html-frame');
+  if (!frame) return;
+  try {
+    const d = frame.contentDocument;
+    const h = Math.max(d.documentElement.scrollHeight, d.body ? d.body.scrollHeight : 0);
+    frame.style.height = Math.max(240, h + 24) + 'px';
+  } catch (e) { frame.style.height = '600px'; }
 }
 
 function renderCode(text) {
@@ -573,8 +627,8 @@ document.getElementById('file-input').addEventListener('change', async function(
     originalEOL = rawOriginal.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
     userForcedMode = false;   // 换文件后重新按扩展名判定
     editor.value = ev.target.result;
-    if (MD_EXT.includes(ext)) {
-      setMode('markdown');
+    if (MD_EXT.includes(ext) || ext === 'html' || ext === 'htm') {
+      setMode('markdown');   // .html 交给网页预览渲染
     } else {
       setMode('code', CODE_LANG_MAP[ext] || 'plaintext');
     }
@@ -649,8 +703,32 @@ function saveText(filename, mimeType, text) {
 }
 
 // 导出单文件 HTML：KaTeX 样式拿不到也要出文件
+// 内容本身是 HTML 源码时，导出就该得到能直接打开的网页，而不是被转义的代码
+function htmlSourceDoc(text) {
+  const t = text;
+  if (/<html[\s>]/i.test(t) || /<!doctype/i.test(t)) {
+    let doc = t;
+    if (!/<meta[^>]+charset/i.test(doc)) {
+      doc = /<head[^>]*>/i.test(doc)
+        ? doc.replace(/<head[^>]*>/i, m => m + '<meta charset="UTF-8">')
+        : doc.replace(/<html[^>]*>/i, m => m + '<head><meta charset="UTF-8"></head>');
+    }
+    return doc;
+  }
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1.0">'
+    + '<title>' + baseName().replace(/[<>]/g, '') + '</title></head><body>'
+    + t + '</body></html>';
+}
+
 async function exportHTML() {
   const title = baseName();
+  // 优先判断：内容是 HTML 源码（无论当前在 Markdown 还是代码模式），直接导出源码文档
+  if (looksLikeHtml(editor.value)) {
+    saveText(title + '.html', 'text/html', htmlSourceDoc(originalPayload()));
+    toast('已按 HTML 源码导出：浏览器打开即为网页效果');
+    return;
+  }
   let katexCss = '';
   try {
     katexCss = await Promise.race([
